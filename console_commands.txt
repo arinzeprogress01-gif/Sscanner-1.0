@@ -1,0 +1,36 @@
+cd Desktop
+mkdir SafeSign-backend
+cd SafeSign-backend
+
+npm init -y
+
+npm install express cors dotenv viem
+
+npm pkg set type=module
+npm pkg set scripts.start="node server.js"
+
+mkdir src
+
+del package-lock.json
+
+npm install
+
+npm install """" --save
+
+npm pkg set scripts.dev="nodemon server.js"
+
+mkdir src
+
+mkdir src\config src\controllers src\routes src\services src\utils
+
+PORT=8080
+NODE_ENV=development
+CORS_ORIGIN=*
+
+ETHEREUM_RPC_URL=
+POLYGON_RPC_URL=
+ARBITRUM_RPC_URL=
+
+
+These public RPCs are for the initial integration. They may impose rate limits or experience downtime. We can replace them with dedicated RPC URLs without changing the verification services.
+
