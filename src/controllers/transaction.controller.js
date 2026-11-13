@@ -3,11 +3,12 @@ import { matchPayment } from "../services/payment-match.service.js";
 
 const handleError = (res, error) => {
     const statusCodes = {
-        VALIDATION_ERROR: 400,
-        UNSUPPORTED_NETWORK: 400,
-        TRANSACTION_NOT_FOUND: 404,
-        RPC_NOT_CONFIGURED: 503
-    };
+    VALIDATION_ERROR: 400,
+    UNSUPPORTED_NETWORK: 400,
+    TRANSACTION_NOT_FOUND: 404,
+    RPC_NOT_CONFIGURED: 503,
+    RPC_CHAIN_MISMATCH: 503
+};
 
     const status = statusCodes[error.code] || 502;
 

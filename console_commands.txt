@@ -31,6 +31,18 @@ ETHEREUM_RPC_URL=
 POLYGON_RPC_URL=
 ARBITRUM_RPC_URL=
 
+mkdir security-app
+Add-Content security-app/.env 'ALCHEMY_API_KEY=alch_tM_A13L8cgtP8PFrM7f9s'
+cd security-app
+npx -y skills@1.5.17 add alchemyplatform/skills --skill alchemy-api -g -a claude-code -y
 
-These public RPCs are for the initial integration. They may impose rate limits or experience downtime. We can replace them with dedicated RPC URLs without changing the verification services.
+
+mkdir security-app
+Add-Content security-app/.env 'ALCHEMY_API_KEY=alch_tM_A13L8cgtP8PFrM7f9s'
+cd security-app
+npx -y skills@1.5.17 add alchemyplatform/skills --skill alchemy-api -g -a claude-code -y
+
+
+test:
+node --input-type=module -e "import { supportedNetworks } from './src/config/blockchain.config.js'; for (const [name, config] of Object.entries(supportedNetworks)) { if (!config.client) { console.log(name + ': NOT CONFIGURED'); continue; } try { const id = await config.client.getChainId(); console.log(name + ': ' + (id === config.chainId ? 'OK' : 'WRONG CHAIN') + ' (' + id + ')'); } catch (error) { console.log(name + ': RPC ERROR - ' + (error.shortMessage || error.message)); } }"
 

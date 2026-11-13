@@ -1,4 +1,5 @@
-import { isAddress, isHex } from "viem";
+
+import { isAddress } from "viem";
 
 export const isValidTransactionHash = (hash) => {
     return (
@@ -12,11 +13,14 @@ export const isValidWalletAddress = (address) => {
 };
 
 export const isValidAmount = (amount) => {
-    return (
-        typeof amount === "string" &&
-        /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(amount) &&
-        Number(amount) > 0
-    );
+    if (
+        typeof amount !== "string" ||
+        !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(amount)
+    ) {
+        return false;
+    }
+
+    return /[1-9]/.test(amount.replace(".", ""));
 };
 
 export const normalizeAddress = (address) => {
