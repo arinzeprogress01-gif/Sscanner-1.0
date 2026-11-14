@@ -1,4 +1,6 @@
 
+import { createHash } from "node:crypto";
+
 const GOPLUS_BASE_URL = "https://api.gopluslabs.io/api/v1";
 
 const NETWORK_CHAIN_IDS = {
@@ -13,7 +15,73 @@ const NETWORK_CHAIN_IDS = {
 
 const ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 
-export const checkTokenSecurity = async ({ network, tokenAddress }) => {
+let cachedAccessToken = null;
+let tokenExpiresAt = 0;
+
+const getAccessToken = async () => {
+    const appKey = process.env.GOPLUS_API_KEY;
+    const appSecret = process.env.GOPLUS_API_SECRET;
+
+    if (!appKey || !appSecret) {
+        throw new Error("GoPlus API credentials are missing.");
+    }
+
+    if (
+        cachedAccessToken &&
+        Date.now() < tokenExpiresAt
+    ) {
+        return cachedAccessToken;
+    }
+
+    const time = Math.floor(Date.now() / 1000);
+
+    const sign = createHash("sha1")
+        .update(`${appKey}${time}${appSecret}`)
+        .digest("hex");
+
+    const response = await fetch(`${GOPLUS_BASE_URL}/token`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            accept: "application/json"
+        },
+        body: JSON.stringify({
+            app_key: appKey,
+            time,
+            sign
+        }),
+        signal: AbortSignal.timeout(15000)
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || data.code !== 1) {
+        throw new Error(
+            `GoPlus authentication failed: ${data.message || response.status}`
+        );
+    }
+
+    const accessToken = data.result?.access_token;
+    const expiresIn = Number(data.result?.expires_in);
+
+    if (!accessToken) {
+        throw new Error("GoPlus did not return an access token.");
+    }
+
+    cachedAccessToken = accessToken;
+
+    tokenExpiresAt = Date.now() +
+        (Number.isFinite(expiresIn) && expiresIn > 60
+            ? expiresIn - 60
+            : 300) * 1000;
+
+    return cachedAccessToken;
+};
+
+export const checkTokenSecurity = async ({
+    network,
+    tokenAddress
+}) => {
     if (!network || typeof network !== "string") {
         throw new Error("Blockchain network is required.");
     }
@@ -22,11 +90,16 @@ export const checkTokenSecurity = async ({ network, tokenAddress }) => {
         throw new Error("A valid token contract address is required.");
     }
 
-    const chainId = NETWORK_CHAIN_IDS[network.toLowerCase()];
+    const normalizedNetwork = network.toLowerCase();
+    const chainId = NETWORK_CHAIN_IDS[normalizedNetwork];
 
     if (!chainId) {
         throw new Error(`Unsupported network: ${network}`);
     }
+
+    const normalizedAddress = tokenAddress.toLowerCase();
+
+    const accessToken = await getAccessToken();
 
     const url = new URL(
         `${GOPLUS_BASE_URL}/token_security/${chainId}`
@@ -34,38 +107,59 @@ export const checkTokenSecurity = async ({ network, tokenAddress }) => {
 
     url.searchParams.set(
         "contract_addresses",
-        tokenAddress.toLowerCase()
+        normalizedAddress
     );
 
     const response = await fetch(url, {
         method: "GET",
         headers: {
-            accept: "application/json"
+            accept: "application/json",
+            Authorization: `Bearer ${accessToken}`
         },
         signal: AbortSignal.timeout(15000)
     });
 
-    if (!response.ok) {
-        throw new Error(`GoPlus API returned HTTP ${response.status}`);
-    }
-
     const data = await response.json();
 
-    if (data.code !== 1) {
-        throw new Error(data.message || "GoPlus security check failed.");
+    if (!response.ok) {
+        if (response.status === 401) {
+            cachedAccessToken = null;
+            tokenExpiresAt = 0;
+        }
+
+        throw new Error(
+            `GoPlus security API failed: ${data.message || response.status}`
+        );
     }
 
-    const result =
-        data.result?.[tokenAddress.toLowerCase()] ?? null;
+    if (data.code === 2021) {
+        return {
+            success: true,
+            network: normalizedNetwork,
+            chainId,
+            tokenAddress,
+            status: "NO_DATA",
+            message: "GoPlus has no security information for this contract.",
+            securityData: null
+        };
+    }
+
+    if (data.code !== 1 && data.code !== 2) {
+        throw new Error(
+            `GoPlus security check failed: ${data.message || data.code}`
+        );
+    }
+
+    const result = data.result?.[normalizedAddress] ?? null;
 
     if (!result) {
         return {
             success: true,
-            network: network.toLowerCase(),
+            network: normalizedNetwork,
             chainId,
             tokenAddress,
             status: "NO_DATA",
-            message: "GoPlus returned no security record for this token.",
+            message: "GoPlus returned no security record.",
             securityData: null
         };
     }
@@ -103,12 +197,14 @@ export const checkTokenSecurity = async ({ network, tokenAddress }) => {
 
     return {
         success: true,
-        network: network.toLowerCase(),
+        network: normalizedNetwork,
         chainId,
         tokenAddress,
-        status: riskFlags.length > 0
-            ? "RISK_DETECTED"
-            : "NO_RISK_FLAGS_RETURNED",
+        status: data.code === 2
+            ? "PARTIAL_DATA"
+            : riskFlags.length > 0
+                ? "RISK_DETECTED"
+                : "NO_RISK_FLAGS_RETURNED",
         token: {
             name: result.token_name ?? null,
             symbol: result.token_symbol ?? null,
