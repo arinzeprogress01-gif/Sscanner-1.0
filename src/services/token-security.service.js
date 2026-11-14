@@ -114,7 +114,7 @@ export const checkTokenSecurity = async ({
         method: "GET",
         headers: {
             accept: "application/json",
-            Authorization: `Bearer ${accessToken}`
+            Authorization: accessToken
         },
         signal: AbortSignal.timeout(15000)
     });
