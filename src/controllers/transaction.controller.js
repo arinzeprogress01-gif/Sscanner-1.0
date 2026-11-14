@@ -1,5 +1,6 @@
 import { verifyTransaction } from "../services/transaction-verification.service.js";
 import { matchPayment } from "../services/payment-match.service.js";
+import { checkTokenSecurity } from "../services/token-security.service.js";
 
 const handleError = (res, error) => {
     const statusCodes = {
@@ -43,6 +44,20 @@ export const matchPaymentController = async (req, res) => {
             success: true,
             message: "Payment comparison completed.",
             ...result
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
+export const tokenSecurityController = async (req, res) => {
+    try {
+        const result = await checkTokenSecurity(req.body || {});
+
+        return res.status(200).json({
+            success: true,
+            message: "Token security check completed.",
+            report: result
         });
     } catch (error) {
         return handleError(res, error);

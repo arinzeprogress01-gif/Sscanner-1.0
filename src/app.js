@@ -32,7 +32,8 @@ app.get("/", (req, res) => {
         endpoints: {
             health: "GET /health",
             verify: "POST /api/transactions/verify",
-            match: "POST /api/transactions/match"
+            match: "POST /api/transactions/match",
+            tokenSecurity: "POST /api/transactions/security-check"
         }
     });
 });
