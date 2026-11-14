@@ -3,6 +3,8 @@ import { matchPayment } from "../services/payment-match.service.js";
 import { checkTokenSecurity } from "../services/token-security.service.js";
 
 const handleError = (res, error) => {
+
+    console.error("SAFE_SIGN ERROR:", error);
     const statusCodes = {
         VALIDATION_ERROR: 400,
         UNSUPPORTED_NETWORK: 400,
