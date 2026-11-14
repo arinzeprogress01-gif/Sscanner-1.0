@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 
 import {
@@ -19,28 +18,53 @@ import {
 const robinhood = defineChain({
     id: 4663,
     name: "Robinhood Chain",
-    nativeCurrency: {
-        name: "Ether",
-        symbol: "ETH",
-        decimals: 18
-    },
-    rpcUrls: {
-        default: { http: [] }
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [] } },
+    blockExplorers: {
+        default: {
+            name: "Robinhood Chain Explorer",
+            url: "https://robinhoodchain.blockscout.com"
+        }
     }
 });
 
 const worldChain = defineChain({
     id: 480,
     name: "World Chain",
-    nativeCurrency: {
-        name: "Ether",
-        symbol: "ETH",
-        decimals: 18
-    },
-    rpcUrls: {
-        default: { http: [] }
-    }
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [] } }
 });
+
+// Only issuer-verified token contracts belong here.
+// A matching token name or symbol is NOT proof of authenticity.
+export const trustedTokenRegistry = {
+    ethereum: {
+        "0xdac17f958d2ee523a2206206994597c13d831ec7": {
+            symbol: "USDT",
+            decimals: 6,
+            issuer: "Tether"
+        }
+    }
+};
+
+export const getTrustedToken = (network, tokenAddress) => {
+    if (typeof tokenAddress !== "string") return null;
+
+    return trustedTokenRegistry[network]?.[
+        tokenAddress.toLowerCase()
+    ] ?? null;
+};
+
+// Trace API support varies by network.
+const defaultTraceNetworks = ["ethereum", "polygon"];
+
+const traceEnabledNetworks = new Set(
+    (process.env.TRACE_ENABLED_NETWORKS ||
+        defaultTraceNetworks.join(","))
+        .split(",")
+        .map((name) => name.trim().toLowerCase())
+        .filter(Boolean)
+);
 
 const networkDefinitions = {
     ethereum: {
@@ -49,42 +73,36 @@ const networkDefinitions = {
         fallbackUrl: process.env.ETHEREUM_FALLBACK_RPC_URL,
         confirmations: 12
     },
-
     base: {
         chain: base,
         rpcUrl: process.env.BASE_RPC_URL,
         fallbackUrl: process.env.BASE_FALLBACK_RPC_URL,
         confirmations: 20
     },
-
     arbitrum: {
         chain: arbitrum,
         rpcUrl: process.env.ARBITRUM_RPC_URL,
         fallbackUrl: process.env.ARBITRUM_FALLBACK_RPC_URL,
         confirmations: 20
     },
-
     polygon: {
         chain: polygon,
         rpcUrl: process.env.POLYGON_RPC_URL,
         fallbackUrl: process.env.POLYGON_FALLBACK_RPC_URL,
         confirmations: 128
     },
-
     op_mainnet: {
         chain: optimism,
         rpcUrl: process.env.OP_MAINNET_RPC_URL,
         fallbackUrl: process.env.OP_MAINNET_FALLBACK_RPC_URL,
         confirmations: 20
     },
-
     robinhood: {
         chain: robinhood,
         rpcUrl: process.env.ROBINHOOD_RPC_URL,
         fallbackUrl: process.env.ROBINHOOD_FALLBACK_RPC_URL,
         confirmations: 20
     },
-
     world_chain: {
         chain: worldChain,
         rpcUrl: process.env.WORLD_CHAIN_RPC_URL,
@@ -117,14 +135,24 @@ export const supportedNetworks = Object.fromEntries(
             config.fallbackUrl
         );
 
+        const configuredConfirmations = Number(
+            process.env[`CONFIRMATIONS_${name.toUpperCase()}`]
+        );
+
         return [
             name,
             {
                 chain: config.chain,
                 chainId: config.chain.id,
-                requiredConfirmations: Number(
-                    process.env[`CONFIRMATIONS_${name.toUpperCase()}`]
-                ) || config.confirmations,
+                requiredConfirmations:
+                    Number.isInteger(configuredConfirmations) &&
+                        configuredConfirmations > 0
+                        ? configuredConfirmations
+                        : config.confirmations,
+                traceSupported: traceEnabledNetworks.has(name),
+                traceMethod: name === "arbitrum"
+                    ? "arbtrace_transaction"
+                    : "trace_transaction",
                 client: transport
                     ? createPublicClient({
                         chain: config.chain,

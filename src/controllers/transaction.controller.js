@@ -3,12 +3,12 @@ import { matchPayment } from "../services/payment-match.service.js";
 
 const handleError = (res, error) => {
     const statusCodes = {
-    VALIDATION_ERROR: 400,
-    UNSUPPORTED_NETWORK: 400,
-    TRANSACTION_NOT_FOUND: 404,
-    RPC_NOT_CONFIGURED: 503,
-    RPC_CHAIN_MISMATCH: 503
-};
+        VALIDATION_ERROR: 400,
+        UNSUPPORTED_NETWORK: 400,
+        TRANSACTION_NOT_FOUND: 404,
+        RPC_NOT_CONFIGURED: 503,
+        RPC_CHAIN_MISMATCH: 503
+    };
 
     const status = statusCodes[error.code] || 502;
 
@@ -23,7 +23,7 @@ const handleError = (res, error) => {
 
 export const verifyTransactionController = async (req, res) => {
     try {
-        const report = await verifyTransaction(req.body);
+        const report = await verifyTransaction(req.body || {});
 
         return res.status(200).json({
             success: true,
@@ -37,7 +37,7 @@ export const verifyTransactionController = async (req, res) => {
 
 export const matchPaymentController = async (req, res) => {
     try {
-        const result = await matchPayment(req.body);
+        const result = await matchPayment(req.body || {});
 
         return res.status(200).json({
             success: true,

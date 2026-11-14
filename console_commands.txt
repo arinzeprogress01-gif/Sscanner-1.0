@@ -46,3 +46,33 @@ npx -y skills@1.5.17 add alchemyplatform/skills --skill alchemy-api -g -a claude
 test:
 node --input-type=module -e "import { supportedNetworks } from './src/config/blockchain.config.js'; for (const [name, config] of Object.entries(supportedNetworks)) { if (!config.client) { console.log(name + ': NOT CONFIGURED'); continue; } try { const id = await config.client.getChainId(); console.log(name + ': ' + (id === config.chainId ? 'OK' : 'WRONG CHAIN') + ' (' + id + ')'); } catch (error) { console.log(name + ': RPC ERROR - ' + (error.shortMessage || error.message)); } }"
 
+SAFESIGN BACKEND - WINDOWS CMD COMMANDS
+
+Open CMD in the project folder:
+
+cd /d "C:\Users\HomePC\Desktop\Safe-Sign Backend"
+
+Install dependencies:
+npm install
+
+Start development server (Node.js watch mode):
+npm run dev
+
+Start production server:
+npm start
+
+Run tests:
+npm test
+
+Check JavaScript syntax:
+npm run check:syntax
+
+Check installed viem:
+npm ls viem
+
+IMPORTANT SECURITY NOTES
+- Copy .env.example to .env and fill in RPC URLs locally.
+- Never commit .env.
+- Alchemy API keys are already embedded in Alchemy RPC endpoint URLs.
+- Never paste API keys, private keys, or seed phrases into source files or GitHub.
+- Configure production RPC URLs in Render Environment settings.

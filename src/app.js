@@ -2,17 +2,24 @@ import express from "express";
 import cors from "cors";
 
 import transactionRoutes from "./routes/transaction.routes.js";
+import { apiRateLimiter } from "./middleware/rate-limit.middleware.js";
+import { errorMiddleware } from "./middleware/error.middleware.js";
 
 const app = express();
 
-const allowedOrigins = (process.env.CORS_ORIGIN || "*")
+// Render runs behind a proxy. Trust one proxy hop for client IP rate limits.
+app.set("trust proxy", 1);
+
+const corsSetting = process.env.CORS_ORIGIN ??
+    (process.env.NODE_ENV === "production" ? "" : "*");
+
+const allowedOrigins = corsSetting
     .split(",")
-    .map((origin) => origin.trim());
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
 app.use(cors({
-    origin: allowedOrigins.includes("*")
-        ? "*"
-        : allowedOrigins
+    origin: allowedOrigins.includes("*") ? "*" : allowedOrigins
 }));
 
 app.use(express.json({ limit: "20kb" }));
@@ -23,6 +30,7 @@ app.get("/", (req, res) => {
         message: "SafeSign API is running.",
         version: "1.0.0",
         endpoints: {
+            health: "GET /health",
             verify: "POST /api/transactions/verify",
             match: "POST /api/transactions/match"
         }
@@ -37,13 +45,17 @@ app.get("/health", (req, res) => {
     });
 });
 
+app.use("/api", apiRateLimiter);
 app.use("/api/transactions", transactionRoutes);
 
 app.use((req, res) => {
     res.status(404).json({
         success: false,
+        code: "ROUTE_NOT_FOUND",
         message: "Requested API endpoint does not exist."
     });
 });
+
+app.use(errorMiddleware);
 
 export default app;

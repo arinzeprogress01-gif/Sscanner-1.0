@@ -1,11 +1,13 @@
-
 import {
     decodeEventLog,
     formatUnits,
     parseAbiItem
 } from "viem";
 
-import { getNetworkClient } from "../config/blockchain.config.js";
+import {
+    getNetworkClient,
+    getTrustedToken
+} from "../config/blockchain.config.js";
 
 const TRANSFER_EVENT = parseAbiItem(
     "event Transfer(address indexed from, address indexed to, uint256 value)"
@@ -29,8 +31,13 @@ const SYMBOL_ABI = [{
 
 const tokenMetadataCache = new Map();
 
-const getTokenMetadata = async (client, tokenAddress) => {
-    const key = tokenAddress.toLowerCase();
+const getTokenMetadata = async (
+    client,
+    network,
+    chainId,
+    tokenAddress
+) => {
+    const key = `${chainId}:${tokenAddress.toLowerCase()}`;
 
     if (!tokenMetadataCache.has(key)) {
         const metadataPromise = (async () => {
@@ -38,13 +45,21 @@ const getTokenMetadata = async (client, tokenAddress) => {
             let symbol = null;
 
             try {
-                decimals = await client.readContract({
+                const value = await client.readContract({
                     address: tokenAddress,
                     abi: DECIMALS_ABI,
                     functionName: "decimals"
                 });
+
+                if (
+                    Number.isInteger(Number(value)) &&
+                    Number(value) >= 0 &&
+                    Number(value) <= 255
+                ) {
+                    decimals = Number(value);
+                }
             } catch {
-                // Preserve raw amount when decimals are unavailable.
+                // Metadata unavailable.
             }
 
             try {
@@ -54,10 +69,45 @@ const getTokenMetadata = async (client, tokenAddress) => {
                     functionName: "symbol"
                 });
             } catch {
-                // Some tokens do not expose symbol as a string.
+                // Some tokens use a non-standard symbol ABI.
             }
 
-            return { decimals, symbol };
+            const trustedDefinition = getTrustedToken(
+                network,
+                tokenAddress
+            );
+
+            let trustStatus = "UNVERIFIED";
+
+            if (trustedDefinition) {
+                if (
+                    decimals === null ||
+                    !symbol
+                ) {
+                    trustStatus = "UNVERIFIABLE";
+                } else if (
+                    String(symbol).toUpperCase() ===
+                    trustedDefinition.symbol.toUpperCase() &&
+                    decimals === trustedDefinition.decimals
+                ) {
+                    trustStatus = "TRUSTED";
+                } else {
+                    trustStatus = "UNVERIFIABLE";
+                }
+            }
+
+            return {
+                decimals,
+                symbol,
+                trustStatus,
+                isTrusted: trustStatus === "TRUSTED",
+                trustedAsset: trustedDefinition
+                    ? {
+                        symbol: trustedDefinition.symbol,
+                        issuer: trustedDefinition.issuer
+                    }
+                    : null
+            };
         })();
 
         tokenMetadataCache.set(key, metadataPromise);
@@ -66,11 +116,100 @@ const getTokenMetadata = async (client, tokenAddress) => {
     return tokenMetadataCache.get(key);
 };
 
+const isMissingReceiptError = (error) =>
+    error?.name?.includes("TransactionReceiptNotFound") ||
+    error?.name?.includes("ReceiptNotFound");
+
+const isMissingTransactionError = (error) =>
+    error?.name?.includes("TransactionNotFound");
+
+const getInternalNativeTransfers = async (
+    client,
+    transactionHash,
+    traceMethod
+) => {
+    const rawTraces = await client.request({
+        method: traceMethod,
+        params: [transactionHash]
+    });
+
+    const traces = Array.isArray(rawTraces)
+        ? rawTraces
+        : Array.isArray(rawTraces?.result)
+            ? rawTraces.result
+            : [];
+
+    return traces.flatMap((item) => {
+        const trace = item?.value ?? item;
+        const action = trace?.action;
+
+        if (
+            !action ||
+            !Array.isArray(trace.traceAddress) ||
+            trace.traceAddress.length === 0 ||
+            trace.error
+        ) {
+            return [];
+        }
+
+        const traceType = String(trace.type || "").toLowerCase();
+
+        const isCall = traceType === "call" &&
+            (!action.callType || action.callType === "call");
+
+        const isCreate = traceType === "create";
+
+        const isSelfDestruct =
+            traceType === "suicide" ||
+            traceType === "selfdestruct";
+
+        if (!isCall && !isCreate && !isSelfDestruct) return [];
+
+        const recipient = isSelfDestruct
+            ? action.refundAddress
+            : isCreate
+                ? trace.result?.address
+                : action.to;
+
+        const value = isSelfDestruct
+            ? action.balance
+            : action.value;
+
+        if (!recipient || !value) return [];
+
+        let rawAmount;
+
+        try {
+            rawAmount = BigInt(value);
+        } catch {
+            return [];
+        }
+
+        if (rawAmount <= 0n) return [];
+
+        return [{
+            type: "INTERNAL",
+            traceType: trace.type,
+            from: action.from || action.address || null,
+            to: recipient,
+            rawAmount: rawAmount.toString(),
+            amount: formatUnits(rawAmount, 18),
+            traceAddress: trace.traceAddress
+        }];
+    });
+};
+
 export const getBlockchainTransaction = async (
     network,
     transactionHash
 ) => {
-    const { client, chainId } = getNetworkClient(network);
+    const {
+        client,
+        chainId,
+        requiredConfirmations,
+        traceSupported,
+        traceMethod
+    } = getNetworkClient(network);
 
     try {
         const actualChainId = await client.getChainId();
@@ -94,11 +233,7 @@ export const getBlockchainTransaction = async (
                 hash: transactionHash
             });
         } catch (error) {
-            if (
-                !error.name?.includes("TransactionReceiptNotFound")
-            ) {
-                throw error;
-            }
+            if (!isMissingReceiptError(error)) throw error;
         }
 
         const latestBlock = await client.getBlockNumber();
@@ -111,9 +246,12 @@ export const getBlockchainTransaction = async (
         let confirmations = 0;
 
         if (isMined) {
-            confirmations = Number(
-                latestBlock - transaction.blockNumber + 1n
-            );
+            const confirmationCount =
+                latestBlock >= transaction.blockNumber
+                    ? latestBlock - transaction.blockNumber + 1n
+                    : 0n;
+
+            confirmations = Number(confirmationCount);
 
             const block = await client.getBlock({
                 blockNumber: transaction.blockNumber
@@ -137,6 +275,8 @@ export const getBlockchainTransaction = async (
 
                     const metadata = await getTokenMetadata(
                         client,
+                        network,
+                        chainId,
                         log.address
                     );
 
@@ -146,6 +286,9 @@ export const getBlockchainTransaction = async (
                         tokenAddress: log.address,
                         tokenSymbol: metadata.symbol,
                         decimals: metadata.decimals,
+                        isTrusted: metadata.isTrusted,
+                        trustStatus: metadata.trustStatus,
+                        trustedAsset: metadata.trustedAsset,
                         from: decoded.args.from,
                         to: decoded.args.to,
                         rawAmount: rawAmount.toString(),
@@ -154,48 +297,107 @@ export const getBlockchainTransaction = async (
                             : null
                     });
                 } catch {
-                    // Ignore logs that are not decodable standard Transfer events.
+                    // Ignore non-standard ERC-20 Transfer logs.
                 }
             }
         }
 
-        const transactionStatus = receipt
-            ? receipt.status === "success"
+        const executionStatus = !receipt
+            ? "PENDING_RECEIPT"
+            : receipt.status === "success"
                 ? "SUCCESSFUL"
-                : "FAILED"
-            : isMined
-                ? "CONFIRMING"
-                : "PENDING";
+                : "FAILED";
+
+        let transactionStatus;
+
+        if (!isMined) {
+            transactionStatus = "PENDING";
+        } else if (!receipt) {
+            transactionStatus = "CONFIRMING";
+        } else if (receipt.status === "reverted") {
+            transactionStatus = "FAILED";
+        } else {
+            transactionStatus =
+                confirmations >= requiredConfirmations
+                    ? "SUCCESSFUL"
+                    : "CONFIRMING";
+        }
+
+        const nativeRawAmount = transaction.value;
+        const nativeTransfers = [];
+
+        const topLevelRecipient =
+            transaction.to || receipt?.contractAddress || null;
+
+        if (nativeRawAmount > 0n && topLevelRecipient) {
+            nativeTransfers.push({
+                type: "TOP_LEVEL",
+                from: transaction.from,
+                to: topLevelRecipient,
+                rawAmount: nativeRawAmount.toString(),
+                amount: formatUnits(nativeRawAmount, 18),
+                traceAddress: []
+            });
+        }
+
+        let traceStatus = traceSupported
+            ? "NOT_REQUESTED"
+            : "NOT_SUPPORTED";
+
+        if (
+            traceSupported &&
+            receipt?.status === "success" &&
+            isMined
+        ) {
+            try {
+                const internalTransfers =
+                    await getInternalNativeTransfers(
+                        client,
+                        transactionHash,
+                        traceMethod
+                    );
+
+                nativeTransfers.push(...internalTransfers);
+                traceStatus = "AVAILABLE";
+            } catch {
+                traceStatus = "UNAVAILABLE";
+            }
+        }
 
         return {
             exists: true,
             network,
             chainId,
             transactionHash: transaction.hash,
+
+            // Time SafeSign generated this verification report.
+            verifiedAt: new Date().toISOString(),
+
             transactionStatus,
+            executionStatus,
 
             sender: transaction.from,
             recipient: transaction.to,
 
             nativeTransfer: {
                 asset: "Native currency",
-                recipient: transaction.to,
-                rawAmount: transaction.value.toString(),
-                amount: formatUnits(transaction.value, 18),
+                recipient: topLevelRecipient,
+                rawAmount: nativeRawAmount.toString(),
+                amount: formatUnits(nativeRawAmount, 18),
                 scope: "TOP_LEVEL_TRANSACTION_ONLY"
             },
 
+            nativeTransfers,
+            traceStatus,
             tokenTransfers,
 
             blockNumber: transaction.blockNumber?.toString() ?? null,
             confirmations,
+            requiredConfirmations,
             timestamp,
 
             transactionIndex:
-                receipt?.transactionIndex?.toString() ?? null,
-
-            requiredConfirmations:
-                getNetworkClient(network).requiredConfirmations
+                receipt?.transactionIndex?.toString() ?? null
         };
     } catch (error) {
         if (
@@ -206,7 +408,7 @@ export const getBlockchainTransaction = async (
             throw error;
         }
 
-        if (error.name?.includes("TransactionNotFound")) {
+        if (isMissingTransactionError(error)) {
             const notFound = new Error(
                 "Transaction was not found on the selected network."
             );

@@ -1,4 +1,3 @@
-
 import {
     parseUnits,
     isAddress,
@@ -13,6 +12,22 @@ import {
     getError
 } from "../utils/transaction.utils.js";
 
+const buildComparison = ({
+    expectedAmount,
+    actualAmount,
+    expectedRecipient,
+    actualRecipient,
+    expectedAsset,
+    matched
+}) => ({
+    expectedAmount,
+    actualAmount,
+    expectedRecipient,
+    actualRecipient,
+    expectedAsset,
+    matched
+});
+
 export const matchPayment = async ({
     network,
     transactionHash,
@@ -22,7 +37,7 @@ export const matchPayment = async ({
 }) => {
     if (!isValidAmount(expectedAmount)) {
         throw getError(
-            "Enter a valid expected payment amount.",
+            "Enter a valid positive expected payment amount.",
             "VALIDATION_ERROR"
         );
     }
@@ -60,14 +75,6 @@ export const matchPayment = async ({
         };
     }
 
-    if (report.transactionStatus === "CONFIRMING") {
-        return {
-            result: "CONFIRMING",
-            message: "Transaction is mined, but its receipt is not yet available.",
-            report
-        };
-    }
-
     if (report.transactionStatus === "FAILED") {
         return {
             result: "MISMATCHED",
@@ -76,64 +83,42 @@ export const matchPayment = async ({
         };
     }
 
+    if (report.executionStatus !== "SUCCESSFUL") {
+        return {
+            result: "CONFIRMING",
+            message: "The transaction is mined, but its execution receipt is not yet available.",
+            report
+        };
+    }
+
     const nativeAsset = expectedAsset.toLowerCase() === "native";
 
     let actualRaw = 0n;
     let decimals = 18;
-    let actualRecipient = expectedRecipient;
     let actualAmount = "0";
+    let actualRecipient = expectedRecipient;
 
     if (nativeAsset) {
-        actualRecipient = report.nativeTransfer.recipient;
-
-        if (
-            !actualRecipient ||
-            normalizeAddress(actualRecipient) !==
-                normalizeAddress(expectedRecipient)
-        ) {
-            return {
-                result: "MISMATCHED",
-                message: "Native transfer recipient does not match.",
-                report
-            };
-        }
-
-        actualRaw = BigInt(report.nativeTransfer.rawAmount);
-        actualAmount = formatUnits(actualRaw, decimals);
-    } else {
-        const matchingTransfers = report.tokenTransfers.filter(
+        const matchingTransfers = (
+            report.nativeTransfers || []
+        ).filter(
             (transfer) =>
-                normalizeAddress(transfer.tokenAddress) ===
-                    normalizeAddress(expectedAsset) &&
                 normalizeAddress(transfer.to) ===
-                    normalizeAddress(expectedRecipient)
+                normalizeAddress(expectedRecipient)
         );
 
-        if (matchingTransfers.length === 0) {
-            return {
-                result: "MISMATCHED",
-                message: "The expected token transfer was not found.",
-                report
-            };
-        }
-
-        const tokenDecimals = matchingTransfers[0].decimals;
-
         if (
-            tokenDecimals === null ||
-            tokenDecimals === undefined ||
-            matchingTransfers.some(
-                (transfer) => transfer.decimals !== tokenDecimals
-            )
+            matchingTransfers.length === 0 &&
+            report.traceStatus !== "AVAILABLE" &&
+            normalizeAddress(report.recipient) !==
+            normalizeAddress(expectedRecipient)
         ) {
             return {
                 result: "UNVERIFIABLE",
-                message: "Token precision could not be verified.",
+                message: "Internal native transfers could not be checked on this network or through the current trace provider.",
                 report
             };
         }
-
-        decimals = tokenDecimals;
 
         actualRaw = matchingTransfers.reduce(
             (total, transfer) =>
@@ -142,6 +127,63 @@ export const matchPayment = async ({
         );
 
         actualAmount = formatUnits(actualRaw, decimals);
+    } else {
+        const matchingTransfers = (
+            report.tokenTransfers || []
+        ).filter(
+            (transfer) =>
+                normalizeAddress(transfer.tokenAddress) ===
+                normalizeAddress(expectedAsset) &&
+                normalizeAddress(transfer.to) ===
+                normalizeAddress(expectedRecipient)
+        );
+
+        // Do not accept a token merely because its symbol says USDT.
+        if (
+            matchingTransfers.length > 0 &&
+            matchingTransfers.some(
+                (transfer) => transfer.isTrusted !== true
+            )
+        ) {
+            return {
+                result: "UNVERIFIABLE",
+                message: "This token contract is not verified in SafeSign's trusted-token registry. A matching token name or symbol does not prove that it is genuine.",
+                assetAuthenticity: "UNVERIFIED",
+                report
+            };
+        }
+
+        if (matchingTransfers.length === 0) {
+            actualRaw = 0n;
+            actualAmount = "0";
+        } else {
+            const tokenDecimals = matchingTransfers[0].decimals;
+
+            if (
+                tokenDecimals === null ||
+                tokenDecimals === undefined ||
+                matchingTransfers.some(
+                    (transfer) =>
+                        transfer.decimals !== tokenDecimals
+                )
+            ) {
+                return {
+                    result: "UNVERIFIABLE",
+                    message: "Token precision could not be verified. The raw on-chain amount is available for manual review.",
+                    report
+                };
+            }
+
+            decimals = tokenDecimals;
+
+            actualRaw = matchingTransfers.reduce(
+                (total, transfer) =>
+                    total + BigInt(transfer.rawAmount),
+                0n
+            );
+
+            actualAmount = formatUnits(actualRaw, decimals);
+        }
     }
 
     let expectedRaw;
@@ -157,51 +199,36 @@ export const matchPayment = async ({
 
     const matched = expectedRaw === actualRaw;
 
-    if (!matched) {
-        return {
-            result: "MISMATCHED",
-            message: "The transferred amount does not match the expected amount.",
-            comparison: {
-                expectedAmount,
-                actualAmount,
-                expectedRecipient,
-                actualRecipient,
-                expectedAsset,
-                matched: false
-            },
-            report
-        };
-    }
+    const comparison = buildComparison({
+        expectedAmount,
+        actualAmount,
+        expectedRecipient,
+        actualRecipient,
+        expectedAsset,
+        matched
+    });
 
+    // Never return MATCHED before the required confirmations.
     if (
+        report.transactionStatus !== "SUCCESSFUL" ||
         report.confirmations < report.requiredConfirmations
     ) {
         return {
             result: "CONFIRMING",
-            message: "Payment details match, but the required confirmations have not been reached.",
-            comparison: {
-                expectedAmount,
-                actualAmount,
-                expectedRecipient,
-                actualRecipient,
-                expectedAsset,
-                matched: true
-            },
+            message: matched
+                ? "Payment details currently match. Waiting for the required blockchain confirmations."
+                : "Payment details do not currently match. Waiting for the required blockchain confirmations before a final result.",
+            comparison,
             report
         };
     }
 
     return {
-        result: "MATCHED",
-        message: "Payment details match the blockchain record and confirmation requirement.",
-        comparison: {
-            expectedAmount,
-            actualAmount,
-            expectedRecipient,
-            actualRecipient,
-            expectedAsset,
-            matched: true
-        },
+        result: matched ? "MATCHED" : "MISMATCHED",
+        message: matched
+            ? "Payment details match the blockchain record and confirmation requirement."
+            : "The transferred amount or asset does not match the expected payment.",
+        comparison,
         report
     };
 };
