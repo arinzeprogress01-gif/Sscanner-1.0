@@ -9,6 +9,10 @@ import {
     getTrustedToken
 } from "../config/blockchain.config.js";
 
+import {
+    getKnownFraudulentToken
+} from "../config/blockchain.config.js";
+
 const TRANSFER_EVENT = parseAbiItem(
     "event Transfer(address indexed from, address indexed to, uint256 value)"
 );
@@ -59,7 +63,7 @@ const getTokenMetadata = async (
                     decimals = Number(value);
                 }
             } catch {
-                // Metadata unavailable.
+                // Token precision unavailable.
             }
 
             try {
@@ -69,7 +73,7 @@ const getTokenMetadata = async (
                     functionName: "symbol"
                 });
             } catch {
-                // Some tokens use a non-standard symbol ABI.
+                // Token symbol unavailable.
             }
 
             const trustedDefinition = getTrustedToken(
@@ -77,34 +81,62 @@ const getTokenMetadata = async (
                 tokenAddress
             );
 
-            let trustStatus = "UNVERIFIED";
+            const fraudulentDefinition = getKnownFraudulentToken(
+                network,
+                tokenAddress
+            );
 
-            if (trustedDefinition) {
+            let authenticity = "UNVERIFIED";
+            let authenticityReason = "NO_TRUSTED_RECORD";
+
+            if (fraudulentDefinition) {
+                authenticity = "FAKE";
+                authenticityReason = "KNOWN_FRAUDULENT_CONTRACT";
+            } else if (trustedDefinition) {
                 if (
                     decimals === null ||
                     !symbol
                 ) {
-                    trustStatus = "UNVERIFIABLE";
+                    authenticity = "UNVERIFIABLE";
+                    authenticityReason = "TOKEN_METADATA_UNAVAILABLE";
                 } else if (
-                    String(symbol).toUpperCase() ===
-                    trustedDefinition.symbol.toUpperCase() &&
-                    decimals === trustedDefinition.decimals
+                    String(symbol).toUpperCase() !==
+                    trustedDefinition.symbol.toUpperCase() ||
+                    decimals !== trustedDefinition.decimals
                 ) {
-                    trustStatus = "TRUSTED";
+                    authenticity = "UNVERIFIABLE";
+                    authenticityReason = "TRUSTED_METADATA_MISMATCH";
                 } else {
-                    trustStatus = "UNVERIFIABLE";
+                    authenticity = "VERIFIED";
+                    authenticityReason = "TRUSTED_CONTRACT_MATCH";
                 }
+            } else if (decimals === null || !symbol) {
+                authenticity = "UNVERIFIABLE";
+                authenticityReason = "TOKEN_METADATA_UNAVAILABLE";
             }
 
             return {
                 decimals,
                 symbol,
-                trustStatus,
-                isTrusted: trustStatus === "TRUSTED",
+
+                authenticity,
+                authenticityReason,
+
+                // Retain compatibility with existing payment matching.
+                isTrusted: authenticity === "VERIFIED",
+                trustStatus: authenticity,
+
                 trustedAsset: trustedDefinition
                     ? {
                         symbol: trustedDefinition.symbol,
                         issuer: trustedDefinition.issuer
+                    }
+                    : null,
+
+                fraudulentAsset: fraudulentDefinition
+                    ? {
+                        symbol: fraudulentDefinition.symbol || null,
+                        reason: fraudulentDefinition.reason || null
                     }
                     : null
             };
@@ -289,6 +321,8 @@ export const getBlockchainTransaction = async (
                         isTrusted: metadata.isTrusted,
                         trustStatus: metadata.trustStatus,
                         trustedAsset: metadata.trustedAsset,
+                        authenticity: metadata.authenticity,
+                        authenticityReason: metadata.authenticityReason,
                         from: decoded.args.from,
                         to: decoded.args.to,
                         rawAmount: rawAmount.toString(),

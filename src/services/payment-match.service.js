@@ -140,15 +140,34 @@ export const matchPayment = async ({
 
         // Do not accept a token merely because its symbol says USDT.
         if (
-            matchingTransfers.length > 0 &&
             matchingTransfers.some(
-                (transfer) => transfer.isTrusted !== true
+                (transfer) => transfer.authenticity === "FAKE"
             )
         ) {
             return {
+                result: "MISMATCHED",
+                message: "This payment uses a token contract identified as fraudulent.",
+                assetAuthenticity: "FAKE",
+                report
+            };
+        }
+
+        if (
+            matchingTransfers.some(
+                (transfer) =>
+                    transfer.authenticity !== "VERIFIED" &&
+                    transfer.isTrusted !== true
+            )
+        ) {
+            const authenticity =
+                matchingTransfers[0].authenticity || "UNVERIFIED";
+
+            return {
                 result: "UNVERIFIABLE",
-                message: "This token contract is not verified in SafeSign's trusted-token registry. A matching token name or symbol does not prove that it is genuine.",
-                assetAuthenticity: "UNVERIFIED",
+                message: authenticity === "UNVERIFIED"
+                    ? "The token contract has not been established as authentic in SafeSign's trusted-token registry."
+                    : "SafeSign could not establish the authenticity of this token contract.",
+                assetAuthenticity: authenticity,
                 report
             };
         }

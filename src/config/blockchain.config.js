@@ -35,25 +35,56 @@ const worldChain = defineChain({
     rpcUrls: { default: { http: [] } }
 });
 
-// Only issuer-verified token contracts belong here.
-// A matching token name or symbol is NOT proof of authenticity.
-export const trustedTokenRegistry = {
-    ethereum: {
-        "0xdac17f958d2ee523a2206206994597c13d831ec7": {
-            symbol: "USDT",
-            decimals: 6,
-            issuer: "Tether"
-        }
-    }
+// Token authenticity registries.
+// Addresses must be verified against authoritative issuer information.
+
+const createNetworkRegistry = () => ({
+    ethereum: {},
+    base: {},
+    arbitrum: {},
+    polygon: {},
+    op_mainnet: {},
+    robinhood: {},
+    world_chain: {}
+});
+
+export const trustedTokenRegistry = createNetworkRegistry();
+
+// Add a token here ONLY when its contract is confirmed as fraudulent.
+export const knownFraudulentTokenRegistry = createNetworkRegistry();
+
+// Existing verified Ethereum USDT contract.
+trustedTokenRegistry.ethereum[
+    "0xdac17f958d2ee523a2206206994597c13d831ec7"
+] = {
+    symbol: "USDT",
+    decimals: 6,
+    issuer: "Tether",
+    verificationSource: "Official Tether contract information"
 };
 
-export const getTrustedToken = (network, tokenAddress) => {
-    if (typeof tokenAddress !== "string") return null;
+const getRegistryEntry = (registry, network, tokenAddress) => {
+    if (
+        typeof network !== "string" ||
+        typeof tokenAddress !== "string"
+    ) {
+        return null;
+    }
 
-    return trustedTokenRegistry[network]?.[
+    return registry[network.toLowerCase()]?.[
         tokenAddress.toLowerCase()
     ] ?? null;
 };
+
+export const getTrustedToken = (network, tokenAddress) =>
+    getRegistryEntry(trustedTokenRegistry, network, tokenAddress);
+
+export const getKnownFraudulentToken = (network, tokenAddress) =>
+    getRegistryEntry(
+        knownFraudulentTokenRegistry,
+        network,
+        tokenAddress
+    );
 
 // Trace API support varies by network.
 const defaultTraceNetworks = ["ethereum", "polygon"];
