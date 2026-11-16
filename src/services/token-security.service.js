@@ -1,5 +1,6 @@
 
 import { createHash } from "node:crypto";
+import { getError } from "../utils/transaction.utils.js";
 
 const GOPLUS_BASE_URL = "https://api.gopluslabs.io/api/v1";
 
@@ -83,18 +84,18 @@ export const checkTokenSecurity = async ({
     tokenAddress
 }) => {
     if (!network || typeof network !== "string") {
-        throw new Error("Blockchain network is required.");
+        throw getError("Blockchain network is required.", "VALIDATION_ERROR");
     }
 
     if (!tokenAddress || !ADDRESS_REGEX.test(tokenAddress)) {
-        throw new Error("A valid token contract address is required.");
+        throw getError("A valid token contract address is required.", "VALIDATION_ERROR");
     }
 
     const normalizedNetwork = network.toLowerCase();
     const chainId = NETWORK_CHAIN_IDS[normalizedNetwork];
 
     if (!chainId) {
-        throw new Error(`Unsupported network: ${network}`);
+        throw getError(`Unsupported network: ${network}`, "UNSUPPORTED_NETWORK");
     }
 
     const normalizedAddress = tokenAddress.toLowerCase();

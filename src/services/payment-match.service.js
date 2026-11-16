@@ -96,7 +96,7 @@ export const matchPayment = async ({
     let actualRaw = 0n;
     let decimals = 18;
     let actualAmount = "0";
-    let actualRecipient = expectedRecipient;
+    let actualRecipient = null;
 
     if (nativeAsset) {
         const matchingTransfers = (
@@ -106,6 +106,18 @@ export const matchPayment = async ({
                 normalizeAddress(transfer.to) ===
                 normalizeAddress(expectedRecipient)
         );
+
+        const recipients = [
+            ...new Set((report.nativeTransfers || [])
+                .map((transfer) => transfer.to)
+                .filter(Boolean))
+        ];
+
+        actualRecipient = recipients.length === 1
+            ? recipients[0]
+            : recipients.length > 1
+                ? "MULTIPLE"
+                : null;
 
         if (
             matchingTransfers.length === 0 &&
@@ -137,7 +149,22 @@ export const matchPayment = async ({
                 normalizeAddress(transfer.to) ===
                 normalizeAddress(expectedRecipient)
         );
+        
+        const assetTransfers = (report.tokenTransfers || []).filter(
+            (transfer) =>
+                normalizeAddress(transfer.tokenAddress) ===
+                normalizeAddress(expectedAsset)
+        );
 
+        const recipients = [
+            ...new Set(assetTransfers.map((transfer) => transfer.to).filter(Boolean))
+        ];
+
+        actualRecipient = recipients.length === 1
+            ? recipients[0]
+            : recipients.length > 1
+                ? "MULTIPLE"
+                : null;
         // Do not accept a token merely because its symbol says USDT.
         if (
             matchingTransfers.some(

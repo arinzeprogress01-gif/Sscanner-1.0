@@ -4,7 +4,7 @@ import cors from "cors";
 import transactionRoutes from "./routes/transaction.routes.js";
 import { apiRateLimiter } from "./middleware/rate-limit.middleware.js";
 import { errorMiddleware } from "./middleware/error.middleware.js";
-
+import linkScannerRoutes from "./routes/link-scanner.routes.js";
 const app = express();
 
 // Render runs behind a proxy. Trust one proxy hop for client IP rate limits.
@@ -33,7 +33,9 @@ app.get("/", (req, res) => {
             health: "GET /health",
             verify: "POST /api/transactions/verify",
             match: "POST /api/transactions/match",
-            tokenSecurity: "POST /api/transactions/security-check"
+            tokenSecurity: "POST /api/transactions/security-check",
+            linksScan: "POST /api/links/scan",
+            linksAnalysis: "GET /api/links/analysis?analysisId=..."
         }
     });
 });
@@ -48,6 +50,7 @@ app.get("/health", (req, res) => {
 
 app.use("/api", apiRateLimiter);
 app.use("/api/transactions", transactionRoutes);
+app.use("/api/links", linkScannerRoutes);
 
 app.use((req, res) => {
     res.status(404).json({

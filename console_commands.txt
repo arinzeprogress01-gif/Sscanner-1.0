@@ -76,3 +76,51 @@ IMPORTANT SECURITY NOTES
 - Alchemy API keys are already embedded in Alchemy RPC endpoint URLs.
 - Never paste API keys, private keys, or seed phrases into source files or GitHub.
 - Configure production RPC URLs in Render Environment settings.
+
+
+implementation Data:
+
+SAFESIGN
+Guardian Console
+
+
+Overview
+
+Security summary and quick actions
+
+
+Transaction & Payment
+
+Verify hashes and match payments
+
+
+Token Scanner
+
+Inspect token and contract risks
+
+
+Link Scanner
+
+Investigate suspicious Web3 URLs
+
+
+Wallet Check
+
+Inspect approval exposure, if implemented
+
+
+History & Reports
+
+Review, revisit and export previous checks
+
+
+
+The user experience should have:
+- Separate, well-designed screens for each major operation.
+- A clear explanation of what information is required.
+- Live checking/loading states, not an unexplained spinner.
+- Results organised into status, evidence, risk findings and recommendations.
+- Consistent colour meanings across the entire application.
+- Responsive layouts for mobile users.
+- Language selection that persists.
+- History and report export so users can revisit their findings.
