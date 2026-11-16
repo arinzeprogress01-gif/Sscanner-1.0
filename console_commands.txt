@@ -124,3 +124,9 @@ The user experience should have:
 - Responsive layouts for mobile users.
 - Language selection that persists.
 - History and report export so users can revisit their findings.
+
+
+test: {
+  "network": "ethereum",
+  "walletAddress": "0x16Af29b7EFBF019EF30AAE9023A5140C012374A5"
+}
