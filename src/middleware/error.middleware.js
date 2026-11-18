@@ -1,3 +1,4 @@
+
 export const errorMiddleware = (error, req, res, next) => {
     if (res.headersSent) return next(error);
 
@@ -17,9 +18,32 @@ export const errorMiddleware = (error, req, res, next) => {
         });
     }
 
-    return res.status(500).json({
+    const errorMap = {
+        VALIDATION_ERROR: 400,
+        INVALID_ADDRESS: 400,
+        INVALID_TRANSACTION_HASH: 400,
+        UNSUPPORTED_NETWORK: 400,
+        CHAIN_MISMATCH: 400,
+        TRANSACTION_NOT_FOUND: 404,
+        RPC_NOT_CONFIGURED: 503,
+        RPC_ERROR: 503,
+        RPC_UNAVAILABLE: 503,
+        RATE_LIMIT_EXCEEDED: 429,
+        UNAUTHORIZED: 401,
+        FORBIDDEN: 403
+    };
+
+    const statusCode = errorMap[error.code] || 500;
+
+    if (statusCode >= 500) {
+        console.error("SERVER ERROR:", error);
+    }
+
+    return res.status(statusCode).json({
         success: false,
-        code: "INTERNAL_SERVER_ERROR",
-        message: "An unexpected server error occurred."
+        code: error.code || "INTERNAL_SERVER_ERROR",
+        message: statusCode === 500
+            ? "An unexpected server error occurred."
+            : error.message
     });
 };
