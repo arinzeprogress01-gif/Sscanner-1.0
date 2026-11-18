@@ -1,4 +1,3 @@
-
 import { inspectTransaction } from "../services/sign-guard.service.js";
 
 export const inspectTransactionController = async (req, res, next) => {
@@ -11,6 +10,7 @@ export const inspectTransactionController = async (req, res, next) => {
             report
         });
     } catch (error) {
+        console.error("SIGN GUARD ERROR:", error);
         next(error);
     }
 };
