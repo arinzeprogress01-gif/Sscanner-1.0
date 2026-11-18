@@ -115,8 +115,8 @@ export const checkWalletSecurity = async ({
     const response = await fetch(url, {
         method: "GET",
         headers: {
-            accept: "application/json",
-            Authorization: `Bearer ${accessToken}`
+           accept: "application/json",
+           Authorization: accessToken
         },
         signal: AbortSignal.timeout(15000)
     });
