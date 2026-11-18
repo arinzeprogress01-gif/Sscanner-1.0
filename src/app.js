@@ -6,6 +6,7 @@ import { apiRateLimiter } from "./middleware/rate-limit.middleware.js";
 import { errorMiddleware } from "./middleware/error.middleware.js";
 import linkScannerRoutes from "./routes/link-scanner.routes.js";
 import walletSecurityRoutes from "./routes/wallet-security.routes.js";
+import signGuardRoutes from "./routes/sign-guard.routes.js";
 
 
 const app = express();
@@ -39,6 +40,7 @@ app.get("/", (req, res) => {
             tokenSecurity: "POST /api/transactions/security-check",
             linksScan: "POST /api/links/scan",
             linksAnalysis: "GET /api/links/analysis?analysisId=...",
+            walletSecurity: "POST /api/wallet/check",
             walletSecurity: "POST /api/wallet/check"
         }
     });
@@ -56,6 +58,7 @@ app.use("/api", apiRateLimiter);
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/links", linkScannerRoutes);
 app.use("/api/wallet", walletSecurityRoutes);
+app.use("/api/sign-guard", signGuardRoutes);
 
 app.use((req, res) => {
     res.status(404).json({
