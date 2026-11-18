@@ -41,7 +41,7 @@ app.get("/", (req, res) => {
             linksScan: "POST /api/links/scan",
             linksAnalysis: "GET /api/links/analysis?analysisId=...",
             walletSecurity: "POST /api/wallet/check",
-            walletSecurity: "POST /api/wallet/check"
+            signGuard: "POST /api/sign-guard/inspect"
         }
     });
 });
