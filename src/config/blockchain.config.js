@@ -38,6 +38,7 @@ const worldChain = defineChain({
 // Token authenticity registries.
 // Addresses must be verified against authoritative issuer information.
 
+
 const createNetworkRegistry = () => ({
     ethereum: {},
     base: {},
@@ -49,42 +50,101 @@ const createNetworkRegistry = () => ({
 });
 
 export const trustedTokenRegistry = createNetworkRegistry();
-
-// Add a token here ONLY when its contract is confirmed as fraudulent.
+export const recognizedTokenRegistry = createNetworkRegistry();
 export const knownFraudulentTokenRegistry = createNetworkRegistry();
 
-// Existing verified Ethereum USDT contract.
-trustedTokenRegistry.ethereum[
-    "0xdac17f958d2ee523a2206206994597c13d831ec7"
-] = {
-    symbol: "USDT",
-    decimals: 6,
-    issuer: "Tether",
-    verificationSource: "Official Tether contract information"
+const registerToken = (registry, network, address, details) => {
+    registry[network][address.toLowerCase()] = details;
 };
 
+// Circle-issued native USDC deployments.
+const circleUSDC = {
+    symbol: "USDC",
+    name: "USD Coin",
+    decimals: 6,
+    issuer: "Circle",
+    verificationLevel: "ISSUER_VERIFIED",
+    verificationSource: "Official Circle deployment information"
+};
+
+registerToken(trustedTokenRegistry, "ethereum",
+    "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", circleUSDC);
+
+registerToken(trustedTokenRegistry, "base",
+    "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", circleUSDC);
+
+registerToken(trustedTokenRegistry, "arbitrum",
+    "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", circleUSDC);
+
+registerToken(trustedTokenRegistry, "polygon",
+    "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", circleUSDC);
+
+registerToken(trustedTokenRegistry, "op_mainnet",
+    "0x0b2c639c533813f4aa9d7837caf62653d097ff85", circleUSDC);
+
+registerToken(trustedTokenRegistry, "world_chain",
+    "0x79A02482A880bCe3F13E09da970dC34dB4cD24D1", circleUSDC);
+
+// Official Ethereum USDT deployment.
+registerToken(trustedTokenRegistry, "ethereum",
+    "0xdac17f958d2ee523a2206206994597c13d831ec7", {
+    symbol: "USDT",
+    name: "Tether USD",
+    decimals: 6,
+    issuer: "Tether",
+    verificationLevel: "ISSUER_VERIFIED",
+    verificationSource: "Official Tether contract information"
+});
+
+// GoPlus lists this as a supported mainstream Robinhood asset.
+// It is recognised, but deliberately not labelled issuer-verified.
+registerToken(recognizedTokenRegistry, "robinhood",
+    "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", {
+    symbol: "USDG",
+    name: "Global Dollar",
+    verificationLevel: "ECOSYSTEM_RECOGNIZED",
+    verificationSource: "GoPlus supported mainstream token list"
+});
+
 const getRegistryEntry = (registry, network, tokenAddress) => {
-    if (
-        typeof network !== "string" ||
-        typeof tokenAddress !== "string"
-    ) {
+    if (typeof network !== "string" || typeof tokenAddress !== "string") {
         return null;
     }
 
-    return registry[network.toLowerCase()]?.[
-        tokenAddress.toLowerCase()
-    ] ?? null;
+    return registry[network.toLowerCase()]?.[tokenAddress.toLowerCase()] ?? null;
 };
 
 export const getTrustedToken = (network, tokenAddress) =>
     getRegistryEntry(trustedTokenRegistry, network, tokenAddress);
 
+export const getRecognizedToken = (network, tokenAddress) =>
+    getRegistryEntry(recognizedTokenRegistry, network, tokenAddress);
+
 export const getKnownFraudulentToken = (network, tokenAddress) =>
-    getRegistryEntry(
-        knownFraudulentTokenRegistry,
-        network,
-        tokenAddress
-    );
+    getRegistryEntry(knownFraudulentTokenRegistry, network, tokenAddress);
+
+export const getTokenAuthenticity = (network, tokenAddress) => {
+    const fraudulent = getKnownFraudulentToken(network, tokenAddress);
+    if (fraudulent) {
+        return { status: "FRAUDULENT", details: fraudulent };
+    }
+
+    const trusted = getTrustedToken(network, tokenAddress);
+    if (trusted) {
+        return { status: "TRUSTED", details: trusted };
+    }
+
+    const recognized = getRecognizedToken(network, tokenAddress);
+    if (recognized) {
+        return { status: "RECOGNIZED", details: recognized };
+    }
+
+    return {
+        status: "UNVERIFIED",
+        details: null
+    };
+};
+
 
 // Trace API support varies by network.
 const defaultTraceNetworks = ["ethereum", "polygon"];

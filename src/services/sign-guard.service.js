@@ -3,26 +3,46 @@ import {
     decodeFunctionData,
     parseAbi,
     maxUint256,
-    isAddress
+    isAddress,
+    getAddress
 } from "viem";
 
 import { getNetworkClient } from "../config/blockchain.config.js";
-import { checkTokenSecurity } from "./token-security.service.js";
 
-const APPROVAL_ABI = parseAbi([
+import {
+    checkTokenSecurity,
+    checkAddressSecurity,
+    simulateTransactionWithGoPlus
+} from "./token-security.service.js";
+
+const TRANSACTION_ABI = parseAbi([
     "function approve(address spender, uint256 amount) returns (bool)",
     "function increaseAllowance(address spender, uint256 addedValue) returns (bool)",
     "function decreaseAllowance(address spender, uint256 subtractedValue) returns (bool)",
     "function setApprovalForAll(address operator, bool approved)",
     "function transfer(address to, uint256 amount) returns (bool)",
-    "function transferFrom(address from, address to, uint256 amount) returns (bool)"
+    "function transferFrom(address from, address to, uint256 amount) returns (bool)",
+    "function safeTransferFrom(address from, address to, uint256 tokenId)",
+    "function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)",
+    "function safeTransferFrom(address from, address to, uint256 id, uint256 amount, bytes data)"
 ]);
 
 const ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
-const HASH_REGEX = /^0x([a-fA-F0-9]{2})*$/;
+const DATA_REGEX = /^0x([a-fA-F0-9]{2})*$/;
 
-const addFinding = (findings, severity, code, message, evidence = null) => {
-    findings.push({ severity, code, message, evidence });
+const addFinding = (
+    findings,
+    severity,
+    code,
+    message,
+    evidence = null
+) => {
+    findings.push({
+        severity,
+        code,
+        message,
+        evidence
+    });
 };
 
 const calculateRisk = (findings) => {
@@ -36,10 +56,131 @@ const calculateRisk = (findings) => {
     return "INSUFFICIENT_DATA";
 };
 
-export const inspectTransaction = async ({
+const normalizeAddress = (address) => {
+    if (
+        !address ||
+        typeof address !== "string" ||
+        !ADDRESS_REGEX.test(address) ||
+        !isAddress(address, { strict: false })
+    ) {
+        return null;
+    }
+
+    try {
+        return getAddress(address.toLowerCase());
+    } catch {
+        return null;
+    }
+};
+
+const inspectTokenSecurity = async (
     network,
-    transaction
-}) => {
+    tokenAddress,
+    analysis,
+    findings
+) => {
+    try {
+        const security = await checkTokenSecurity({
+            network,
+            tokenAddress
+        });
+
+        analysis.tokenSecurity = security;
+
+        if (security.status === "RISK_DETECTED") {
+            const flags = security.riskFlags || [];
+
+            const criticalFlags = [
+                "is_honeypot",
+                "hidden_owner",
+                "can_take_back_ownership",
+                "selfdestruct",
+                "cannot_sell_all"
+            ];
+
+            const critical = flags.some((flag) =>
+                criticalFlags.includes(flag)
+            );
+
+            addFinding(
+                findings,
+                critical ? "CRITICAL" : "HIGH",
+                "TOKEN_SECURITY_RISKS",
+                "GoPlus identified potentially dangerous token characteristics.",
+                {
+                    riskFlags: flags,
+                    authenticity: security.authenticity ?? null
+                }
+            );
+
+            return;
+        }
+
+        if (
+            ["NO_DATA", "PARTIAL_DATA", "UNAVAILABLE"].includes(
+                security.status
+            )
+        ) {
+            addFinding(
+                findings,
+                "MEDIUM",
+                "TOKEN_SECURITY_DATA_INCOMPLETE",
+                "Token security information is missing or incomplete. Safety cannot be confirmed.",
+                {
+                    status: security.status,
+                    authenticity: security.authenticity ?? null
+                }
+            );
+        }
+
+        if (
+            security.authenticity?.status === "KNOWN_FRAUDULENT" ||
+            security.authenticity?.status === "FRAUDULENT"
+        ) {
+            addFinding(
+                findings,
+                "CRITICAL",
+                "KNOWN_FRAUDULENT_TOKEN",
+                "This token is listed in SafeSign's known fraudulent token registry.",
+                {
+                    authenticity: security.authenticity
+                }
+            );
+        }
+    } catch {
+        analysis.tokenSecurity = {
+            status: "UNAVAILABLE"
+        };
+
+        addFinding(
+            findings,
+            "MEDIUM",
+            "TOKEN_SECURITY_UNAVAILABLE",
+            "The external token security provider could not complete its inspection."
+        );
+    }
+};
+
+const inspectAddress = async (network, address) => {
+    try {
+        return await checkAddressSecurity({
+            network,
+            address
+        });
+    } catch {
+        return {
+            success: false,
+            address,
+            status: "UNAVAILABLE",
+            riskDetected: null,
+            riskFlags: [],
+            message: "Address screening could not be completed."
+        };
+    }
+};
+
+export const inspectTransaction = async ({ network, transaction }) => {
+    // 1. Validate request.
     if (!network || typeof network !== "string") {
         const error = new Error("Blockchain network is required.");
         error.code = "VALIDATION_ERROR";
@@ -52,26 +193,30 @@ export const inspectTransaction = async ({
         throw error;
     }
 
-    const {
-        from,
-        to,
-        data = "0x",
-        value = "0"
-    } = transaction;
+    const normalizedNetwork = network.toLowerCase();
 
-    if (!ADDRESS_REGEX.test(to || "") || !isAddress(to)) {
+    const from = transaction.from
+        ? normalizeAddress(transaction.from)
+        : null;
+
+    const to = normalizeAddress(transaction.to);
+
+    const data = transaction.data ?? "0x";
+    const value = transaction.value ?? "0";
+
+    if (!to) {
         const error = new Error("A valid transaction recipient is required.");
         error.code = "VALIDATION_ERROR";
         throw error;
     }
 
-    if (from && !ADDRESS_REGEX.test(from)) {
+    if (transaction.from && !from) {
         const error = new Error("Invalid sender address.");
         error.code = "VALIDATION_ERROR";
         throw error;
     }
 
-    if (typeof data !== "string" || !HASH_REGEX.test(data)) {
+    if (typeof data !== "string" || !DATA_REGEX.test(data)) {
         const error = new Error("Invalid transaction calldata.");
         error.code = "VALIDATION_ERROR";
         throw error;
@@ -81,113 +226,198 @@ export const inspectTransaction = async ({
 
     try {
         transactionValue = BigInt(value);
-        if (transactionValue < 0n) throw new Error();
+
+        if (transactionValue < 0n) {
+            throw new Error();
+        }
     } catch {
         const error = new Error("Invalid transaction value.");
         error.code = "VALIDATION_ERROR";
         throw error;
     }
 
-    const selected = getNetworkClient(network.toLowerCase());
+    // 2. Resolve selected blockchain.
+    const selected = getNetworkClient(normalizedNetwork);
     const { client, chainId } = selected;
 
     if (
         transaction.chainId !== undefined &&
         Number(transaction.chainId) !== chainId
     ) {
-        const error = new Error("Transaction chain does not match selected network.");
+        const error = new Error(
+            "Transaction chain does not match selected network."
+        );
         error.code = "CHAIN_MISMATCH";
         throw error;
     }
 
     const findings = [];
+
     const analysis = {
-        network: network.toLowerCase(),
+        network: normalizedNetwork,
         chainId,
-        from: from || null,
+        from,
         to,
         value: transactionValue.toString(),
-        operation: data === "0x" ? "NATIVE_TRANSFER" : "UNKNOWN_CONTRACT_CALL",
+
+        operation:
+            data === "0x"
+                ? "NATIVE_TRANSFER"
+                : "UNKNOWN_CONTRACT_CALL",
+
         decodedFunction: null,
+        decodedParameters: null,
+
         approval: null,
         targetContract: null,
         spenderContract: null,
+
         tokenSecurity: null,
-        simulation: {
+        addressSecurity: [],
+
+        rpcSimulation: {
             status: "NOT_PERFORMED",
-            message: "Simulation was not performed."
+            message: "RPC execution check has not been performed."
+        },
+
+        goPlusSimulation: {
+            status: "NOT_PERFORMED",
+            message: "GoPlus simulation has not been performed."
+        },
+
+        tenderlySimulation: {
+            status: "DISABLED",
+            provider: "Tenderly",
+            message:
+                "Tenderly integration is temporarily disabled while API access is pending. Other Sign Guard checks remain active."
         }
     };
 
-    // Inspect the recipient contract.
+    // 3. Inspect target contract.
     let targetCode = null;
 
     try {
-        targetCode = await client.getBytecode({ address: to });
-        analysis.targetContract = {
-            exists: Boolean(targetCode && targetCode !== "0x"),
+        targetCode = await client.getBytecode({
             address: to
-        };
-    } catch {
-        analysis.targetContract = {
-            exists: null,
-            address: to,
-            status: "LOOKUP_FAILED"
-        };
-    }
+        });
 
-    if (data !== "0x") {
-        if (targetCode === "0x" || targetCode === undefined) {
+        const contractExists = Boolean(
+            targetCode && targetCode !== "0x"
+        );
+
+        analysis.targetContract = {
+            address: to,
+            exists: contractExists,
+            status: "CHECKED"
+        };
+
+        if (data !== "0x" && !contractExists) {
             addFinding(
                 findings,
-                "MEDIUM",
-                "TARGET_CONTRACT_UNCONFIRMED",
-                "The transaction target could not be confirmed as a deployed contract."
+                "HIGH",
+                "TARGET_CONTRACT_NOT_DEPLOYED",
+                "This transaction contains contract calldata, but no deployed contract code was found at the recipient."
             );
         }
+    } catch {
+        analysis.targetContract = {
+            address: to,
+            exists: null,
+            status: "LOOKUP_FAILED"
+        };
 
+        addFinding(
+            findings,
+            "MEDIUM",
+            "TARGET_CONTRACT_LOOKUP_FAILED",
+            "The target contract could not be checked through the selected RPC."
+        );
+    }
+
+    // 4. Decode supported transaction methods.
+    let decoded = null;
+
+    if (data !== "0x") {
         try {
-            const decoded = decodeFunctionData({
-                abi: APPROVAL_ABI,
+            decoded = decodeFunctionData({
+                abi: TRANSACTION_ABI,
                 data
             });
 
             analysis.decodedFunction = decoded.functionName;
+
+            analysis.decodedParameters = decoded.args.map((arg) =>
+                typeof arg === "bigint" ? arg.toString() : arg
+            );
+
             analysis.operation = decoded.functionName.toUpperCase();
+        } catch {
+            addFinding(
+                findings,
+                "MEDIUM",
+                "UNKNOWN_TRANSACTION_METHOD",
+                "The transaction method is not supported by the current decoder. Its effects cannot be fully established."
+            );
+        }
+    }
 
-            if (
-                decoded.functionName === "approve" ||
-                decoded.functionName === "increaseAllowance"
+    // 5. Inspect approvals, operators and token transfers.
+    let shouldCheckToken = false;
+
+    if (decoded) {
+        const { functionName, args } = decoded;
+
+        if (
+            functionName === "approve" ||
+            functionName === "increaseAllowance" ||
+            functionName === "decreaseAllowance"
+        ) {
+            const [spender, amount] = args;
+
+            shouldCheckToken = true;
+
+            const unlimited =
+                functionName !== "decreaseAllowance" &&
+                amount >= maxUint256 / 2n;
+
+            analysis.approval = {
+                type: functionName,
+                token: to,
+                spender,
+                amount: amount.toString(),
+                unlimited
+            };
+
+            if (unlimited) {
+                addFinding(
+                    findings,
+                    "HIGH",
+                    "UNLIMITED_TOKEN_APPROVAL",
+                    "This transaction grants an unlimited or near-unlimited token allowance.",
+                    {
+                        token: to,
+                        spender,
+                        amount: amount.toString()
+                    }
+                );
+            } else if (
+                functionName !== "decreaseAllowance" &&
+                amount > 0n
             ) {
-                const [spender, amount] = decoded.args;
-                const isUnlimited = amount >= maxUint256 / 2n;
+                addFinding(
+                    findings,
+                    "MEDIUM",
+                    "TOKEN_APPROVAL",
+                    "This transaction grants another address permission to spend tokens.",
+                    {
+                        token: to,
+                        spender,
+                        amount: amount.toString()
+                    }
+                );
+            }
 
-                analysis.approval = {
-                    type: decoded.functionName,
-                    token: to,
-                    spender,
-                    amount: amount.toString(),
-                    unlimited: isUnlimited
-                };
-
-                if (isUnlimited) {
-                    addFinding(
-                        findings,
-                        "HIGH",
-                        "UNLIMITED_TOKEN_APPROVAL",
-                        "This transaction grants an unlimited or near-unlimited token allowance.",
-                        { token: to, spender, amount: amount.toString() }
-                    );
-                } else if (amount > 0n) {
-                    addFinding(
-                        findings,
-                        "MEDIUM",
-                        "TOKEN_APPROVAL",
-                        "This transaction grants a token allowance to another address.",
-                        { token: to, spender, amount: amount.toString() }
-                    );
-                }
-
+            if (functionName !== "decreaseAllowance") {
                 try {
                     const spenderCode = await client.getBytecode({
                         address: spender
@@ -199,15 +429,16 @@ export const inspectTransaction = async ({
 
                     analysis.spenderContract = {
                         address: spender,
-                        exists: spenderExists
+                        exists: spenderExists,
+                        status: "CHECKED"
                     };
 
                     if (!spenderExists && amount > 0n) {
                         addFinding(
                             findings,
-                            "HIGH",
+                            "MEDIUM",
                             "APPROVAL_TO_NON_CONTRACT",
-                            "The approval spender does not appear to have deployed contract code.",
+                            "The approval spender has no deployed contract code. Verify that this is the intended spender.",
                             { spender }
                         );
                     }
@@ -218,92 +449,72 @@ export const inspectTransaction = async ({
                         status: "LOOKUP_FAILED"
                     };
                 }
-
-                // Reuse the existing GoPlus integration.
-                try {
-                    analysis.tokenSecurity = await checkTokenSecurity({
-                        network: network.toLowerCase(),
-                        tokenAddress: to
-                    });
-
-                    const security = analysis.tokenSecurity;
-
-                    if (security.status === "RISK_DETECTED") {
-                        const criticalFlags = [
-                            "is_honeypot",
-                            "hidden_owner",
-                            "can_take_back_ownership",
-                            "selfdestruct"
-                        ];
-
-                        const critical = security.riskFlags.some(
-                            (flag) => criticalFlags.includes(flag)
-                        );
-
-                        addFinding(
-                            findings,
-                            critical ? "CRITICAL" : "HIGH",
-                            "TOKEN_SECURITY_RISKS",
-                            "GoPlus identified security risk indicators for this token.",
-                            { riskFlags: security.riskFlags }
-                        );
-                    } else if (
-                        security.status === "NO_DATA" ||
-                        security.status === "PARTIAL_DATA"
-                    ) {
-                        addFinding(
-                            findings,
-                            "MEDIUM",
-                            "TOKEN_SECURITY_DATA_INCOMPLETE",
-                            "Token security information is missing or incomplete. Safety cannot be confirmed.",
-                            { status: security.status }
-                        );
-                    }
-                } catch (error) {
-                    analysis.tokenSecurity = {
-                        status: "UNAVAILABLE",
-                        message: error.message
-                    };
-
-                    addFinding(
-                        findings,
-                        "MEDIUM",
-                        "TOKEN_SECURITY_UNAVAILABLE",
-                        "The external token security check could not be completed."
-                    );
-                }
             }
+        }
 
-            if (
-                decoded.functionName === "setApprovalForAll" &&
-                decoded.args[1] === true
-            ) {
-                analysis.approval = {
-                    type: "setApprovalForAll",
-                    token: to,
-                    spender: decoded.args[0],
-                    unlimited: true
-                };
+        if (functionName === "setApprovalForAll") {
+            const [operator, approved] = args;
 
+            shouldCheckToken = true;
+
+            analysis.approval = {
+                type: functionName,
+                token: to,
+                spender: operator,
+                approved,
+                unlimited: approved
+            };
+
+            if (approved) {
                 addFinding(
                     findings,
                     "HIGH",
                     "NFT_OPERATOR_APPROVAL",
-                    "This transaction grants another address permission to manage all applicable NFTs.",
-                    { operator: decoded.args[0] }
+                    "This transaction gives another address permission to manage all applicable NFTs.",
+                    { operator }
                 );
             }
-        } catch {
+        }
+
+        if (
+            functionName === "transfer" ||
+            functionName === "transferFrom" ||
+            functionName === "safeTransferFrom"
+        ) {
+            shouldCheckToken = true;
+
+            let recipient = null;
+
+            if (functionName === "transfer") {
+                recipient = args[0];
+            } else {
+                recipient = args[1];
+            }
+
             addFinding(
                 findings,
-                "MEDIUM",
-                "UNKNOWN_TRANSACTION_METHOD",
-                "The transaction method could not be decoded. Its effects are not fully understood."
+                "LOW",
+                "TOKEN_TRANSFER_DETECTED",
+                "A token transfer operation was decoded. Confirm the recipient and amount before proceeding.",
+                {
+                    method: functionName,
+                    recipient
+                }
             );
         }
     }
 
-    // A successful simulation is not proof of safety.
+    // 6. Inspect the token contract.
+    if (shouldCheckToken) {
+        await inspectTokenSecurity(
+            normalizedNetwork,
+            to,
+            analysis,
+            findings
+        );
+    }
+
+    // 7. Basic RPC execution check.
     try {
         await client.call({
             account: from || undefined,
@@ -312,24 +523,157 @@ export const inspectTransaction = async ({
             value: transactionValue
         });
 
-        analysis.simulation = {
+        analysis.rpcSimulation = {
             status: "SUCCESS",
-            message: "The transaction executed successfully in an RPC simulation. This does not guarantee safety."
+            provider: "Selected network RPC",
+            message:
+                "The RPC execution check succeeded. This is not a complete state-diff simulation and does not guarantee transaction safety."
         };
     } catch (error) {
-        analysis.simulation = {
+        analysis.rpcSimulation = {
             status: "REVERTED_OR_UNAVAILABLE",
-            message: error.shortMessage || error.message || "Simulation failed."
+            provider: "Selected network RPC",
+            message:
+                error.shortMessage ||
+                error.message ||
+                "Execution check failed."
         };
 
         addFinding(
             findings,
             "MEDIUM",
-            "SIMULATION_FAILED",
-            "The transaction simulation failed or could not be completed."
+            "RPC_SIMULATION_FAILED",
+            "The RPC execution check failed or could not be completed. The cause may be a revert, missing state, insufficient balance or unavailable RPC."
         );
     }
 
+    // 8. Screen relevant addresses with GoPlus.
+    const addressesToCheck = new Set([to]);
+
+    if (analysis.approval?.spender) {
+        addressesToCheck.add(analysis.approval.spender);
+    }
+
+    if (decoded) {
+        const { functionName, args } = decoded;
+
+        if (functionName === "transfer") {
+            addressesToCheck.add(args[0]);
+        }
+
+        if (
+            functionName === "transferFrom" ||
+            functionName === "safeTransferFrom"
+        ) {
+            addressesToCheck.add(args[1]);
+        }
+    }
+
+    const uniqueAddresses = [...addressesToCheck]
+        .map(normalizeAddress)
+        .filter(Boolean);
+
+    const addressChecks = await Promise.all(
+        uniqueAddresses.map((address) =>
+            inspectAddress(normalizedNetwork, address)
+        )
+    );
+
+    analysis.addressSecurity = addressChecks;
+
+    for (const result of addressChecks) {
+        if (result.status === "RISK_DETECTED") {
+            addFinding(
+                findings,
+                "HIGH",
+                "MALICIOUS_ADDRESS_DETECTED",
+                "GoPlus identified potentially malicious activity associated with an address.",
+                {
+                    address: result.address,
+                    riskFlags: result.riskFlags || []
+                }
+            );
+        } else if (
+            result.status === "NO_DATA" ||
+            result.status === "UNAVAILABLE"
+        ) {
+            addFinding(
+                findings,
+                "MEDIUM",
+                "ADDRESS_SCREENING_INCOMPLETE",
+                "One or more relevant addresses could not be fully screened.",
+                {
+                    address: result.address,
+                    status: result.status
+                }
+            );
+        }
+    }
+
+    // 9. Independent GoPlus transaction simulation.
+    if (from) {
+        try {
+            analysis.goPlusSimulation =
+                await simulateTransactionWithGoPlus({
+                    network: normalizedNetwork,
+                    transaction: {
+                        from,
+                        to,
+                        data,
+                        value: transactionValue.toString(),
+                        gas: transaction.gas,
+                        gasPrice: transaction.gasPrice,
+                        maxFeePerGas: transaction.maxFeePerGas,
+                        maxPriorityFeePerGas:
+                            transaction.maxPriorityFeePerGas,
+                        nonce: transaction.nonce,
+                        accessList: transaction.accessList
+                    }
+                });
+
+            if (
+                [
+                    "UNAVAILABLE",
+                    "INSUFFICIENT_INPUT"
+                ].includes(analysis.goPlusSimulation.status)
+            ) {
+                addFinding(
+                    findings,
+                    "MEDIUM",
+                    "GOPLUS_SIMULATION_INCOMPLETE",
+                    "GoPlus transaction simulation could not be completed.",
+                    {
+                        status: analysis.goPlusSimulation.status
+                    }
+                );
+            }
+        } catch {
+            analysis.goPlusSimulation = {
+                status: "UNAVAILABLE",
+                provider: "GoPlus",
+                message: "GoPlus transaction simulation request failed."
+            };
+
+            addFinding(
+                findings,
+                "MEDIUM",
+                "GOPLUS_SIMULATION_UNAVAILABLE",
+                "The independent GoPlus simulation could not be completed."
+            );
+        }
+    } else {
+        analysis.goPlusSimulation = {
+            status: "INSUFFICIENT_INPUT",
+            provider: "GoPlus",
+            message:
+                "A sender address is required for independent transaction simulation."
+        };
+    }
+
+    // 10. Tenderly is intentionally disabled until API access is approved.
+    // Do not call Tenderly here. Its availability must never block Sign Guard.
+
+    // 11. Avoid presenting an empty findings list as a safety guarantee.
     if (findings.length === 0) {
         addFinding(
             findings,
@@ -339,17 +683,22 @@ export const inspectTransaction = async ({
         );
     }
 
+    // 12. Calculate overall assessment.
     const riskLevel = calculateRisk(findings);
 
     return {
         riskLevel,
+
         decision: ["CRITICAL", "HIGH_RISK"].includes(riskLevel)
             ? "DO_NOT_SIGN"
             : riskLevel === "MEDIUM_RISK"
                 ? "REVIEW_BEFORE_SIGNING"
                 : "REVIEW",
+
         analysis,
         findings,
-        disclaimer: "Sign Guard performs pre-signing analysis. It cannot guarantee that a transaction is safe or prevent signing requests initiated outside the SafeSign-controlled signing flow."
+
+        disclaimer:
+            "Sign Guard performs transaction decoding, contract existence checks, token and address security screening, and available execution checks. Results depend on supported transaction methods, provider coverage and current blockchain state. It cannot guarantee safety or intercept transactions initiated outside the SafeSign-controlled signing flow."
     };
 };
