@@ -85,10 +85,34 @@ const inspectTokenSecurity = async (
             tokenAddress
         });
 
+        if (!security || typeof security !== "object") {
+            throw new Error("Invalid token security response.");
+        }
+
         analysis.tokenSecurity = security;
 
+        const authenticityStatus = security.authenticity?.status;
+
+        if (
+            ["KNOWN_FRAUDULENT", "FRAUDULENT"].includes(
+                authenticityStatus
+            )
+        ) {
+            addFinding(
+                findings,
+                "CRITICAL",
+                "KNOWN_FRAUDULENT_TOKEN",
+                "This token is listed in SafeSign's known fraudulent token registry.",
+                {
+                    authenticity: security.authenticity
+                }
+            );
+        }
+
         if (security.status === "RISK_DETECTED") {
-            const flags = security.riskFlags || [];
+            const flags = Array.isArray(security.riskFlags)
+                ? security.riskFlags
+                : [];
 
             const criticalFlags = [
                 "is_honeypot",
@@ -132,21 +156,6 @@ const inspectTokenSecurity = async (
                 }
             );
         }
-
-        if (
-            security.authenticity?.status === "KNOWN_FRAUDULENT" ||
-            security.authenticity?.status === "FRAUDULENT"
-        ) {
-            addFinding(
-                findings,
-                "CRITICAL",
-                "KNOWN_FRAUDULENT_TOKEN",
-                "This token is listed in SafeSign's known fraudulent token registry.",
-                {
-                    authenticity: security.authenticity
-                }
-            );
-        }
     } catch {
         analysis.tokenSecurity = {
             status: "UNAVAILABLE"
@@ -163,10 +172,25 @@ const inspectTokenSecurity = async (
 
 const inspectAddress = async (network, address) => {
     try {
-        return await checkAddressSecurity({
+        const result = await checkAddressSecurity({
             network,
             address
         });
+
+        if (!result || typeof result !== "object") {
+            throw new Error("Invalid address security response.");
+        }
+
+        return {
+            ...result,
+            address: result.address || address,
+            status: typeof result.status === "string"
+                ? result.status
+                : "UNAVAILABLE",
+            riskFlags: Array.isArray(result.riskFlags)
+                ? result.riskFlags
+                : []
+        };
     } catch {
         return {
             success: false,
@@ -187,7 +211,11 @@ export const inspectTransaction = async ({ network, transaction }) => {
         throw error;
     }
 
-    if (!transaction || typeof transaction !== "object") {
+    if (
+        !transaction ||
+        typeof transaction !== "object" ||
+        Array.isArray(transaction)
+    ) {
         const error = new Error("Transaction details are required.");
         error.code = "VALIDATION_ERROR";
         throw error;
@@ -238,6 +266,11 @@ export const inspectTransaction = async ({ network, transaction }) => {
 
     // 2. Resolve selected blockchain.
     const selected = getNetworkClient(normalizedNetwork);
+
+    if (!selected?.client || typeof selected.chainId !== "number") {
+        throw new Error("Selected network client is unavailable.");
+    }
+
     const { client, chainId } = selected;
 
     if (
@@ -294,10 +327,8 @@ export const inspectTransaction = async ({ network, transaction }) => {
     };
 
     // 3. Inspect target contract.
-    let targetCode = null;
-
     try {
-        targetCode = await client.getBytecode({
+        const targetCode = await client.getBytecode({
             address: to
         });
 
@@ -483,13 +514,10 @@ export const inspectTransaction = async ({ network, transaction }) => {
         ) {
             shouldCheckToken = true;
 
-            let recipient = null;
-
-            if (functionName === "transfer") {
-                recipient = args[0];
-            } else {
-                recipient = args[1];
-            }
+            const recipient =
+                functionName === "transfer"
+                    ? args[0]
+                    : args[1];
 
             addFinding(
                 findings,
@@ -504,7 +532,7 @@ export const inspectTransaction = async ({ network, transaction }) => {
         }
     }
 
-    // 6. Inspect the token contract.
+    // 6. Inspect token contract.
     if (shouldCheckToken) {
         await inspectTokenSecurity(
             normalizedNetwork,
@@ -534,8 +562,8 @@ export const inspectTransaction = async ({ network, transaction }) => {
             status: "REVERTED_OR_UNAVAILABLE",
             provider: "Selected network RPC",
             message:
-                error.shortMessage ||
-                error.message ||
+                error?.shortMessage ||
+                error?.message ||
                 "Execution check failed."
         };
 
@@ -547,7 +575,7 @@ export const inspectTransaction = async ({ network, transaction }) => {
         );
     }
 
-    // 8. Screen relevant addresses with GoPlus.
+    // 8. Screen relevant addresses.
     const addressesToCheck = new Set([to]);
 
     if (analysis.approval?.spender) {
@@ -569,9 +597,13 @@ export const inspectTransaction = async ({ network, transaction }) => {
         }
     }
 
-    const uniqueAddresses = [...addressesToCheck]
-        .map(normalizeAddress)
-        .filter(Boolean);
+    const uniqueAddresses = [
+        ...new Set(
+            [...addressesToCheck]
+                .map(normalizeAddress)
+                .filter(Boolean)
+        )
+    ];
 
     const addressChecks = await Promise.all(
         uniqueAddresses.map((address) =>
@@ -590,12 +622,28 @@ export const inspectTransaction = async ({ network, transaction }) => {
                 "GoPlus identified potentially malicious activity associated with an address.",
                 {
                     address: result.address,
-                    riskFlags: result.riskFlags || []
+                    riskFlags: result.riskFlags
                 }
             );
         } else if (
-            result.status === "NO_DATA" ||
-            result.status === "UNAVAILABLE"
+            [
+                "NO_DATA",
+                "UNAVAILABLE",
+                "NO_RISK_FLAGS_RETURNED"
+            ].includes(result.status) === false
+        ) {
+            addFinding(
+                findings,
+                "MEDIUM",
+                "ADDRESS_SCREENING_INCOMPLETE",
+                "One or more relevant addresses could not be fully screened.",
+                {
+                    address: result.address,
+                    status: result.status
+                }
+            );
+        } else if (
+            ["NO_DATA", "UNAVAILABLE"].includes(result.status)
         ) {
             addFinding(
                 findings,
@@ -613,23 +661,31 @@ export const inspectTransaction = async ({ network, transaction }) => {
     // 9. Independent GoPlus transaction simulation.
     if (from) {
         try {
+            const simulation = await simulateTransactionWithGoPlus({
+                network: normalizedNetwork,
+                transaction: {
+                    from,
+                    to,
+                    data,
+                    value: transactionValue.toString(),
+                    gas: transaction.gas,
+                    gasPrice: transaction.gasPrice,
+                    maxFeePerGas: transaction.maxFeePerGas,
+                    maxPriorityFeePerGas:
+                        transaction.maxPriorityFeePerGas,
+                    nonce: transaction.nonce,
+                    accessList: transaction.accessList
+                }
+            });
+
             analysis.goPlusSimulation =
-                await simulateTransactionWithGoPlus({
-                    network: normalizedNetwork,
-                    transaction: {
-                        from,
-                        to,
-                        data,
-                        value: transactionValue.toString(),
-                        gas: transaction.gas,
-                        gasPrice: transaction.gasPrice,
-                        maxFeePerGas: transaction.maxFeePerGas,
-                        maxPriorityFeePerGas:
-                            transaction.maxPriorityFeePerGas,
-                        nonce: transaction.nonce,
-                        accessList: transaction.accessList
-                    }
-                });
+                simulation && typeof simulation === "object"
+                    ? simulation
+                    : {
+                        status: "UNAVAILABLE",
+                        provider: "GoPlus",
+                        message: "GoPlus returned an invalid simulation response."
+                    };
 
             if (
                 [
@@ -670,8 +726,7 @@ export const inspectTransaction = async ({ network, transaction }) => {
         };
     }
 
-    // 10. Tenderly is intentionally disabled until API access is approved.
-    // Do not call Tenderly here. Its availability must never block Sign Guard.
+    // 10. Tenderly remains intentionally disabled.
 
     // 11. Avoid presenting an empty findings list as a safety guarantee.
     if (findings.length === 0) {
