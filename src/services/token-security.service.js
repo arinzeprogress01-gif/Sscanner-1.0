@@ -142,38 +142,39 @@ export const getGoPlusAccessToken = async () => {
         );
     }
 
-const accessToken = data?.result?.access_token;
+    const accessToken = data?.result?.access_token;
 
-if (
-    typeof accessToken !== "string" ||
-    !accessToken.trim()
-) {
-    console.error("GoPlus authentication response:", {
-        code: data?.code,
-        message: data?.message,
-        resultKeys: Object.keys(data?.result || {}),
-    });
+    if (
+        typeof accessToken !== "string" ||
+        !accessToken.trim()
+    ) {
+        console.error("GoPlus authentication response:", {
+            code: data?.code,
+            message: data?.message,
+            resultKeys: Object.keys(data?.result || {}),
+        });
 
-    throw new GoPlusError(
-        data?.message ||
-        "GoPlus authentication did not return a valid access token.",
-        502,
-        "GOPLUS_ACCESS_TOKEN_MISSING"
-    );
-}
+        throw new GoPlusError(
+            data?.message ||
+            "GoPlus authentication did not return a valid access token.",
+            502,
+            "GOPLUS_ACCESS_TOKEN_MISSING"
+        );
+    }
 
-cachedAccessToken = accessToken;
+    cachedAccessToken = accessToken;
 
-const expiresIn = Number(data?.result?.expires_in);
+    const expiresIn = Number(data?.result?.expires_in);
 
-tokenExpiresAt = Date.now() +
-    (
-        Number.isFinite(expiresIn) && expiresIn > 60
-            ? expiresIn - 60
-            : 3000
-    ) * 1000;
+    tokenExpiresAt = Date.now() +
+        (
+            Number.isFinite(expiresIn) && expiresIn > 60
+                ? expiresIn - 60
+                : 3000
+        ) * 1000;
 
-return cachedAccessToken;
+    return cachedAccessToken;
+};
 
 /**
  * Centralized GoPlus API request handler.
